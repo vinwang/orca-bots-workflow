@@ -29,7 +29,7 @@ files = {
     "cleanup": ["SOUL.md", "skills/workspace-hygiene/SKILL.md"],
 }
 cli = os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca")
-python = "/usr/bin/python3"
+python = sys.executable
 authHeading = "\n## 授权记录\n"
 
 
@@ -68,7 +68,7 @@ def localBots():
         print("请把这段话发给本机 Orca 的一个 Bot（没有 Bot 时先在界面创建「开发总控」）：")
         print("只为以下缺失角色分别用 orca bot create --offer 提出 Codex 创建卡片。"
               "先核对已有名称，勿重复创建，不绑定项目、服务或权限。角色：" + "、".join(missing))
-        raise ValueError("确认创建卡片后重开安装器。")
+        raise ValueError("确认创建卡片后继续预检。")
     return paths, ids
 
 
@@ -84,7 +84,7 @@ def skillItem(bot):
                     "--cursor", page["nextCursor"])
     if not found:
         raise ValueError("请在「Skill 沉淀」的 Home 里发送：先查现有同名事项；如确实没有，请执行 "
-                         "orca bot item add --title 'Skill 线索' --status planned --description '长期线索入口，按来源去重，不随单条关闭' --json 。完成后重开安装器。")
+                         "orca bot item add --title 'Skill 线索' --status planned --description '长期线索入口，按来源去重，不随单条关闭' --json 。完成后继续预检。")
     require(len(found) == 1, "Skill 线索不唯一，请先核对。")
     item = found[0]
     require(re.fullmatch(r"[A-Za-z0-9_-]+", item["uid"]) and
@@ -165,6 +165,17 @@ def verify(dest):
         print("只读检查通过：", name)
 
 
+def commandsMatch(record, rule, interpreter):
+    expected = rule.get("precheck")
+    prompt = rule["prompt"]
+    if expected:
+        # 只允许已知模板切换解释器；不接受其他命令、参数或投递范围的变化。
+        expected = expected.replace(shlex.quote(python), interpreter, 1)
+        prompt = prompt.replace(shlex.quote(python), interpreter)
+        expected = {"command": expected, "timeoutSeconds": 90}
+    return record.get("precheck") == expected and record.get("prompt") == prompt
+
+
 def matching(rules, ids, values):
     saved = call("automations", "list")["automations"]
     if "ci" not in rules:
@@ -190,9 +201,8 @@ def matching(rules, ids, values):
                 setup.get("agent") == rule["agent"] and launch.get("model") == rule["model"] and
                 launch.get("options", {}).get("effort") == rule["effort"] and
                 record.get("timezone") == rule["timezone"] and record.get("rrule") == rule["schedule"] and
-                record.get("prompt") == rule["prompt"] and
-                record.get("precheck") == ({"command": rule["precheck"], "timeoutSeconds": 90}
-                                            if rule.get("precheck") else None),
+                (commandsMatch(record, rule, shlex.quote(python)) or
+                 commandsMatch(record, rule, "/usr/bin/python3")),
                 name + " 现有配置不同，未覆盖或重复创建。")
         if key == "ci":
             detail = call("automations", "show", record["id"])
@@ -310,7 +320,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["check", "install", "backup", "restore"])
     parser.add_argument("--repo", help="明确选择的 GitHub CI 仓库 owner/name")
+    parser.add_argument("--apply", action="store_true", help="确认执行安装，未指定仓库则不新建 CI 监听")
     args = parser.parse_args()
+    if args.apply and args.action != "install":
+        parser.error("--apply 只用于安装")
     require(sys.platform == "darwin" and sys.version_info >= (3, 9), "需要 macOS 和 Python 3.9+")
     require(cli and os.path.isabs(cli) and os.access(cli, os.X_OK), "未找到 Orca CLI，请从 Orca 安装 CLI 后重试。")
     paths, ids = localBots()
@@ -335,29 +348,31 @@ def run(args, paths, ids):
     require(sqlite3.sqlite_version_info >= (3, 42), "需要支持 subsec 的 SQLite 3.42+")
     item = skillItem(ids["skill"])
     repo = args.repo
-    if repo is None and args.action == "install":
+    if repo is None and args.action == "install" and not args.apply:
         repo = input("可选：要配置只读 CI 监听的 GitHub 仓库 owner/name（直接回车不创建）：").strip()
     repo = repo or ""
     require(not repo or re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*", repo), "仓库格式不正确")
     values = bindings(paths, ids, item, repo)
     rules = schedules(values, paths)
     found = matching(rules, ids, values)
+    upgrades = {k for k, record in found.items() if not commandsMatch(record, rules[k], shlex.quote(python))}
     plan = render(values, before)
+    print("运行环境：", python, "SQLite", sqlite3.sqlite_version)
     print("本机六个角色已匹配，Skill 线索编号：", item["number"])
     for key, rule in rules.items():
         status = "拟新建（停用）" if key not in found else ("已启用" if found[key]["enabled"] else "已停用")
-        print(rule["name"], status)
+        print(rule["name"], status, "需更新旧版解释器路径" if key in upgrades else "")
     changes = [k for k in plan if plan[k] != before[k]]
     print("文件变更预览：", "、".join(changes) or "无")
     if args.action == "check":
         return
-    if not changes and len(found) == len(rules):
+    if not changes and not upgrades and len(found) == len(rules):
         verify(dest)
         print("配置一致，无需重新安装。")
         return
     require(not any(r["enabled"] for r in found.values()), "请先暂停列出的已启用自动化，避免覆盖运行中的流程。")
     print("安装会备份后更新上述角色配置。确认目标机、角色和 CI 范围，且无在途任务。")
-    if input("输入 INSTALL 执行，其他输入退出：") != "INSTALL":
+    if not args.apply and input("输入 INSTALL 执行，其他输入退出：") != "INSTALL":
         return
     backup = snapshot(ids, before)
     existing = matching(rules, ids, values)
@@ -367,8 +382,13 @@ def run(args, paths, ids):
         if key not in found:
             print("登记停用的自动化：", rule["name"])
             create(rule, repo)
+        elif key in upgrades:
+            print("更新已停用自动化的解释器：", rule["name"])
+            call("automations", "edit", found[key]["id"], "--precheck", rule["precheck"],
+                 "--prompt", rule["prompt"])
     saved = matching(rules, ids, values)
-    require(len(saved) == len(rules) and not any(r["enabled"] for r in saved.values()), "自动化回读不符，请在 Orca 中核对。")
+    require(len(saved) == len(rules) and all(not r["enabled"] and commandsMatch(r, rules[k], shlex.quote(python))
+            for k, r in saved.items()), "自动化回读不符，请在 Orca 中核对。")
     require(localBots() == (paths, ids) and skillItem(ids["skill"])["uid"] == item["uid"],
             "登记期间角色或线索入口已变化，保持自动化停用。")
     apply(dest, before, render(values, before), backup)
