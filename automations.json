@@ -1,0 +1,32 @@
+{
+  "ci": {
+    "name": "{{project}}：PR 当前提交检查失败",
+    "schedule": null,
+    "timezone": "Asia/Shanghai",
+    "results": "none",
+    "agent": "codex",
+    "model": "auto/gpt-6-luna",
+    "effort": "max",
+    "prompt": "只处理 {{repository}} 的 GitHub 检查失败事件。按 SOUL.md 和 ci-failure-triage 核实开放 PR 当前提交、实际失败和历史投递，已恢复或仅取消、待审批时静默。仅将新的失败及脱敏证据一次性交给开发总控的原任务会话，原会话不可达且已确认未投递才按 SOUL 交接 Home。状态不明先核原回执。不要外发、改代码、重跑 CI 或发周报。"
+  },
+  "dispatch": {
+    "name": "开发总控 · 异常派工核对",
+    "schedule": "*/15 * * * *",
+    "timezone": "Asia/Shanghai",
+    "results": "chat",
+    "agent": "codex",
+    "model": "auto/gpt-6-luna",
+    "effort": "max",
+    "prompt": "只读核实本地异常派工。先运行 {{statusCommand}} --report。空结果静默 NO_REPLY；对本批仍有异常者查原事项、确切派工、实际接收会话和最新恢复回执。区分已安排续跑、额度耗尽但没有恢复时间、接收结果失败。存活不等于推进，已交回不等于验收通过。在忙、已恢复、已有明确处置、待用户、暂停或证据不足时静默。其余合并中文简报，只写事项号、阻塞、已有成果与原会话恢复入口。不得重派、重试、停止、改事项、改账户、付费、对外发送或接管。"
+  },
+  "skill": {
+    "name": "批量维护开发 Skill",
+    "schedule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=17;BYMINUTE=30",
+    "timezone": "Asia/Shanghai",
+    "results": "chat",
+    "agent": "codex",
+    "model": "auto/gpt-6-luna",
+    "effort": "max",
+    "prompt": "按 SOUL.md 和 OPERATIONS.md 的批次预检，核对事项 {{item}} 的归属「Skill 沉淀」与标题「Skill 线索」，读入口和关联来源增量，复核未决项。无可靠游标按原记录核实。每批最多处理一条有新证据的线索。仅只读发现，限已登记范围。只在本 Bot 的对应维护事项或事项 {{item}} 记录实质结论并回填索引；全部核完且无剩余待办时按手册用 skillBatch.py --idle 确认本机游标。不得改业务事项、仓库、Skill、权限或设置，不派工、不建 PR、不新连服务。仅有实质结果才在 Home 简报，无新增则 NO_REPLY，不写空跑记录、不外发。"
+  }
+}

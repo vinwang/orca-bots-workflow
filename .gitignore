@@ -1,0 +1,14 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+*.db*
+*.sqlite*
+*.zip
+.env*
+**/bot.json
+**/skillCursor*.json
+**/MEMORY.md
+**/memory/
+**/task-records/
+**/backups/
