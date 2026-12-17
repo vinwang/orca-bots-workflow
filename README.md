@@ -1,6 +1,6 @@
-# Orca Workflow
+# Orca Bots Workflow
 
-Orca Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。用 **Codex 安装**后，你只需要把需求发给 Orca 的**开发总控**。它按需安排开发、故障复现和独立评审，在同一个事项里记录进度、验证结果和待解决的问题。
+Orca Bots Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。用 **Codex 安装**后，你只需要把需求发给 Orca 的**开发总控**。它按需安排开发、故障复现和独立评审，在同一个事项里记录进度、验证结果和待解决的问题。
 
 你可以要求“只在本地修好，给我验证步骤”，也可以要求“创建拉取请求（PR），等我来合并”。创建 PR 和合并是两项独立授权。
 
@@ -9,12 +9,12 @@ Orca Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。用 *
 在 Mac 上打开 Orca，登录 Codex。把下面这段话发给 **Codex**：
 
 ```text
-请从 GitHub 私有仓库 vinwang/orcaWorkflow 安装 Orca 研发工作流。
+请从 GitHub 仓库 vinwang/orca-bots-workflow 安装 Orca 研发工作流。
 按照仓库里的 AGENTS.md 先预检，再安装到这台 Mac。
 不要启用自动化。完成后告诉我检查结果和备份位置。
 ```
 
-这是私有仓库，需要 GitHub 访问权限。如果 Codex 无法直接读取，可以用有权限的账号[下载 ZIP](https://github.com/vinwang/orcaWorkflow/archive/refs/heads/main.zip)，解压后让 Codex 从本地文件夹安装。无需手动安装 Git、Homebrew 或 Xcode。
+这是私有仓库，需要 GitHub 访问权限。如果 Codex 无法直接读取，可以用有权限的账号[下载 ZIP](https://github.com/vinwang/orca-bots-workflow/archive/refs/heads/main.zip)，解压后让 Codex 从本地文件夹安装。无需手动安装 Git、Homebrew 或 Xcode。
 
 **首次安装可能需要你在 Orca 里确认两件事：**
 
@@ -88,7 +88,7 @@ Orca Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。用 *
 <summary>更新、备份与恢复</summary>
 
 - **更新**：让 Codex 获取新版本并先展示变更。确认没有进行中的写入，再暂停相关自动化。安装器会备份并按模板更新角色文件，保留本机总控已有的「授权记录」。自动化配置匹配时直接复用，遇到同名冲突会停止。
-- **备份**：安装和恢复前自动备份。也可双击 [backup.command](backup.command)，把本机受管的 15 个角色文件保存到 `~/.orca/backups/orcaWorkflow/`。
+- **备份**：安装和恢复前自动备份。也可双击 [backup.command](backup.command)，把本机受管的 15 个角色文件保存到 `~/.orca/backups/orcaBotsWorkflow/`。
 - **恢复**：暂停相关自动化和写入任务，双击 [restore.command](restore.command)，选择本机快照，核对预览后输入 `RESTORE`。恢复只处理角色文件，不重建 Bot、事项或自动化，也不改变自动化开关。授权记录不一致时会停止。
 
 </details>
