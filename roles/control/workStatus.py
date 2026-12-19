@@ -49,6 +49,7 @@ def database(name):
 AUTOMATION = "{{dispatchId}}"
 RECORDS = HOME / "task-records"
 MS = 60_000
+IDLE_MS = 15 * MS
 
 
 def turn(session, sid):
@@ -61,10 +62,15 @@ def turn(session, sid):
     if not row or row[:2] != ("settled", "failure") or not row[2]:
         return None
     detail = session.execute("""
-        SELECT json_extract(payload_json,'$.body.failure.kind')
-        FROM journal_items WHERE session_id=? ORDER BY ordinal DESC LIMIT 1
-    """, (sid,)).fetchone()
-    return row[2], (detail and detail[0]) or "turnFailure"
+        SELECT json_extract(s.payload_json,'$.body.failure.kind'), json_extract(s.payload_json,'$.body.name')
+        FROM journal_items t JOIN journal_items s ON s.session_id=t.session_id
+          AND s.epoch=t.epoch AND s.turn_item_id=t.item_id AND s.kind='status'
+        WHERE t.session_id=? AND t.kind='turn' AND t.turn_completed_at=?
+          AND (json_extract(s.payload_json,'$.body.failure.kind') IS NOT NULL
+               OR json_extract(s.payload_json,'$.body.name') IN ('usageLimitReached','providerResponseFailed'))
+        ORDER BY s.ordinal DESC LIMIT 1
+    """, (sid, row[2])).fetchone()
+    return row[2], (detail and (detail[0] or detail[1])) or "turnFailure"
 
 
 def inspect_dispatch(item, link, jobs, sessions, now):
@@ -120,10 +126,15 @@ def inspect_dispatch(item, link, jobs, sessions, now):
     elif state == link["state"] and state in ("completed", "failed") and ended:
         if not receiver or receiver[0] < ended:
             return "no_matching_failure", None
+        # 回件可能在接收回合中途到达，不在首条 prompt 里。
         match = sessions.execute("""
-            SELECT instr(lower(json_extract(record_json,'$.lastTurn.prompt')),lower(?))
+            SELECT instr(lower(json_extract(record_json,'$.lastTurn.prompt')),lower(?)) OR EXISTS (
+                SELECT 1 FROM journal_items t JOIN journal_items m ON m.session_id=t.session_id
+                  AND m.epoch=t.epoch AND m.turn_item_id=t.item_id
+                WHERE t.session_id=? AND t.kind='turn' AND t.turn_completed_at=?
+                  AND m.message_role='user' AND instr(m.payload_json,?)>0)
             FROM agent_session_records WHERE session_id=?
-        """, (handle, owner)).fetchone()
+        """, (handle, owner, receiver[0], handle, owner)).fetchone()
         if not match or not match[0]:
             return "unconfirmed", None
         at = receiver[0]
@@ -149,7 +160,41 @@ def inspect_dispatch(item, link, jobs, sessions, now):
     elif live.get("stage") != "settled" or live.get("liveness") != "exited":
         return "unconfirmed", None
     return "review", dict(dispatch=dispatch, reason=reason, failedAt=at,
-                          worker=link["state"], queueWaiting=queue_waiting, receiverFailed=bool(receiver and receiver[0]>=at))
+                          worker=link["state"], queueWaiting=queue_waiting, receiverFailed=bool(receiver and receiver[0]>=at),
+                          receiverError=receiver[1] if receiver and receiver[0]>=at else None)
+
+
+def idle_review(item, links, jobs, sessions, now):
+    # 事项卡可能只投影续派链末端；跨 Run 核对，不能以单个 worker 退出推断空档。
+    if any(not x.get("settledAt") for x in links):
+        return "unconfirmed", []
+    if any(x["kind"]=="automation" and x.get("active") for x in item["links"]):
+        return "scheduled", []
+    active, ended = jobs.execute("""
+        SELECT count(*) FILTER (WHERE status NOT IN ('failed','completed') OR completed_at IS NULL),
+               max(unixepoch(completed_at,'subsec')*1000)
+        FROM dispatch_contexts WHERE origin_ref=?
+    """, ("bot-item:"+item["uid"],)).fetchone()
+    if active:
+        return "active_or_unknown", []
+    last = max(links, key=lambda x: x["settledAt"], default=None)
+    since = max(int(ended or 0), last["settledAt"] if last else item["createdAt"])
+    if now - max(since, item["lastActivityAt"]) < IDLE_MS:
+        return "handoff_window", []
+    owner = (item.get("chat") or {}).get("id")
+    row = sessions.execute("""
+        SELECT json_extract(record_json,'$.lastTurn.state'),
+               EXISTS(SELECT 1 FROM journal_queue_cards WHERE session_id=? AND state='waiting')
+        FROM agent_session_records WHERE session_id=?
+    """, (owner,owner)).fetchone()
+    if not row or row[0] != "settled":
+        return "owner_busy_or_unknown", []
+    if row[1]:
+        return "owner_input_pending", []
+    # 同一空档只认最后一次结算，普通评论不制造新的唤醒额度。
+    return "review", [dict(reason="idle_no_dispatch", idleSince=since, event=item["lastEventId"],
+                           dispatch=(last.get("latest") or last["ref"]) if last else None,
+                           worker="none", queueWaiting=bool(row[1]))]
 
 
 def inspect_item(item, jobs, sessions, now):
@@ -158,8 +203,6 @@ def inspect_item(item, jobs, sessions, now):
     if (item.get("snoozedUntil") or 0) > now:
         return "snoozed", []
     links = [x for x in item["links"] if x.get("kind") == "dispatch"]
-    if not links:
-        return "unlinked", []
     # 在途分支各看自身，已结束派工取最新交回，不用开始时间代替。
     current = [x for x in links if x.get("state") == "working"]
     ended = [x for x in links if x.get("settledAt") and x.get("state") in ("completed", "failed")]
@@ -174,6 +217,8 @@ def inspect_item(item, jobs, sessions, now):
             hits.append(event)
     if hits:
         return "review", hits
+    if not any(x.get("state") == "working" for x in links):
+        return idle_review(item, links, jobs, sessions, now)
     if state == "no_matching_failure" and any(x.get("state") == "working" for x in current):
         state = "active_or_unknown"
     return state, []
@@ -228,6 +273,12 @@ def claim(alerts, now):
         batch, notify = {}, set()
         for key, event in alerts.items():
             entry = track.setdefault(key,{})
+            # 同一交回已按接收失败提醒，不能因随后变为空档而再开一轮。
+            if event["reason"] == "idle_no_dispatch" and event["dispatch"]:
+                prefix = f"{event['item']}:{event['dispatch']}:"
+                if entry.get("covered") or any(k.startswith(prefix) and v.get("attempts") for k, v in track.items()):
+                    entry["covered"] = True
+                    continue
             if not entry.get("notified"):
                 notify.add(event["item"])
             if entry.pop("active",False) or entry.get("reported"):
@@ -265,7 +316,8 @@ def main():
             state, events = inspect_item(item,jobs,sessions,now)
             results[n] = [state,events]
             for e in events:
-                alerts[f"{n}:{e['dispatch']}:{e['failedAt']}"] = dict(item=n,**e)
+                key = f"{n}:idle:{e['idleSince']}" if "idleSince" in e else f"{n}:{e['dispatch']}:{e['failedAt']}"
+                alerts[key] = dict(item=n,**e)
     if args.inspect:
         print(json.dumps(results, ensure_ascii=False))
         return 0

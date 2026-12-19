@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-cursor = Path(__file__).with_name("skillCursor-{{itemUid}}.json")
+cursor = Path(__file__).with_name("{{cursorName}}")
 bot = "{{skillBot}}"
 
 

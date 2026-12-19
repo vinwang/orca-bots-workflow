@@ -20,8 +20,13 @@ home = Path.home() / ".orca"
 backupRoot = home / "backups" / "orcaWorkflow"
 roles = {"control": "开发总控", "bug": "Bug 调查", "review": "PR 评审",
          "ci": "CI 诊断", "skill": "Skill 沉淀", "cleanup": "工作区清理"}
+playbooks = ("investigation", "bugFix", "feature", "refactoring", "performance",
+             "aiEvaluation", "upstreamPort", "sessionRecovery")
+guides = [f"playbooks/{name}.md" for name in playbooks] + [
+    "principles/architect.md", "principles/correct.md", "principles/impact.md",
+]
 files = {
-    "control": ["SOUL.md", "OPERATIONS.md", "workStatus.py", "workTrace.py"],
+    "control": guides + ["OPERATIONS.md", "workStatus.py", "workTrace.py", "SOUL.md"],
     "skill": ["SOUL.md", "OPERATIONS.md", "skillBatch.py"],
     "ci": ["SOUL.md", "skills/ci-failure-triage/SKILL.md"],
     "bug": ["SOUL.md", "skills/bug-reproduction/SKILL.md"],
@@ -95,12 +100,12 @@ def skillItem(bot):
 
 def bindings(paths, ids, item, repo):
     return dict(cli=cli, python=shlex.quote(python), skillBot=ids["skill"],
-                item=str(item["number"]), itemUid=item["uid"],
+                item=str(item["number"]), itemUid=item["uid"], cursorName=f"skillCursor-{item['uid']}.json",
                 controlSoul=quote(os.path.relpath(paths["control"] / "SOUL.md", paths["skill"])),
                 statusCommand=shlex.join([python, str(paths["control"] / "workStatus.py")]),
                 repository=repo, project=repo.split("/")[-1],
                 ciPolicy=("只监听 " + repo + " 开放 PR 的当前版本。" if repo else "未指定监听仓库，不主动监听。"),
-                dispatchId="", skillId="", ciId="")
+                dispatchId="", skillId="", ciId="", ciLabel=repo.split("/")[-1] + " CI" if repo else "CI")
 
 
 def fill(text, values, code=False):
@@ -126,6 +131,38 @@ def current(dest):
     return {k: p.read_bytes().decode() if p.exists() else None for k, p in dest.items()}
 
 
+def checkGuides(content):
+    soul = content["control/SOUL.md"] or ""
+    for path in guides:
+        text = content["control/" + path]
+        require(text and text.strip(), "缺少工程流程或原则：" + path)
+        if path.startswith("playbooks/"):
+            require(f"]({path})" in soul, "总控没有关联流程：" + path)
+        else:
+            require(any(f"](../{path})" in (content["control/playbooks/" + name + ".md"] or "")
+                        for name in playbooks), "没有流程引用原则：" + path)
+
+
+def audit(before):
+    """只比对工程内容，不导出本机绑定、项目授权或差异正文。"""
+    differences = []
+    for key, installed in before.items():
+        template = (root / "roles" / key).read_text()
+        if key == "control/SOUL.md":
+            template = template.partition(authHeading)[0]
+            installed = (installed or "").partition(authHeading)[0]
+        parts = re.split(r"\{\{\w+\}\}", template)
+        # Python 模板只在双引号内插入 JSON 转义后的字符串，不忽略相邻代码。
+        binding = r'(?:[^"\\\r\n]|\\.)*' if key.endswith(".py") else r"[^\r\n]*?"
+        if installed is None or "{{" in installed or not re.fullmatch(binding.join(map(re.escape, parts)), installed):
+            differences.append(key)
+    if differences:
+        print("模板差异（未写入）：" + "、".join(differences))
+        sys.exit(1)
+    checkGuides(before)
+    print("工作流模板与本机内容一致；未比较机器绑定、项目授权和自动化配置。")
+
+
 def render(values, before):
     result = {}
     for key in before:
@@ -136,6 +173,7 @@ def render(values, before):
         if key.endswith(".py"):
             compile(text, key, "exec")
         result[key] = text
+    checkGuides(result)
     return result
 
 
@@ -155,6 +193,12 @@ def schedules(values, paths):
 
 
 def verify(dest):
+    checkGuides(current(dest))
+    helpText = subprocess.run([python, "-B", str(dest["control/workTrace.py"]), "--help"],
+                              capture_output=True, text=True, timeout=10, check=True).stdout
+    for option in ("--feature", "--read-role", "--review-event", "--repair", "--budget", "--resume"):
+        require(option in helpText.split(), "派前核对缺少能力：" + option)
+    print("流程入口与派前核对参数已确认。")
     for name, flag in (("control/workStatus.py", "--inspect"),
                        ("control/workTrace.py", "--wakeups"), ("skill/skillBatch.py", "--inspect")):
         result = subprocess.run([python, "-B", str(dest[name]), flag],
@@ -296,7 +340,11 @@ def restore(ids, dest, before):
     require(not path.is_symlink() and path.resolve() == path, "不读取链接")
     data = json.loads(path.read_text())
     after = data["files"]
-    require(data["bots"] == ids and after.keys() == before.keys(), "仅支持对应本机角色的工作流备份")
+    # 旧版快照不含流程文件；恢复时保留它没有管理的内容。
+    if isinstance(after, dict) and before.keys() - after.keys() == {"control/" + path for path in guides}:
+        after = {**before, **after}
+    require(data["bots"] == ids and isinstance(after, dict) and after.keys() == before.keys(),
+            "仅支持对应本机角色的工作流备份")
     require(all(value is None or isinstance(value, str) for value in after.values()), "备份格式错误")
     key = "control/SOUL.md"
     savedPolicy = (after[key] or "").partition(authHeading)[2]
@@ -318,16 +366,18 @@ def restore(ids, dest, before):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "install", "backup", "restore"])
+    parser.add_argument("action", choices=["check", "audit", "install", "backup", "restore"])
     parser.add_argument("--repo", help="明确选择的 GitHub CI 仓库 owner/name")
     parser.add_argument("--apply", action="store_true", help="确认执行安装，未指定仓库则不新建 CI 监听")
     args = parser.parse_args()
     if args.apply and args.action != "install":
         parser.error("--apply 只用于安装")
+    if args.repo and args.action == "audit":
+        parser.error("audit 仅比对角色内容，不读取仓库绑定")
     require(sys.platform == "darwin" and sys.version_info >= (3, 9), "需要 macOS 和 Python 3.9+")
     require(cli and os.path.isabs(cli) and os.access(cli, os.X_OK), "未找到 Orca CLI，请从 Orca 安装 CLI 后重试。")
     paths, ids = localBots()
-    if args.action == "check":
+    if args.action in ("check", "audit"):
         return run(args, paths, ids)
     require(backupRoot.resolve() == backupRoot, "备份目录不能经过链接")
     backupRoot.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -339,6 +389,8 @@ def main():
 def run(args, paths, ids):
     dest = destinations(paths)
     before = current(dest)
+    if args.action == "audit":
+        return audit(before)
     if args.action == "backup":
         snapshot(ids, before)
         return
@@ -399,7 +451,7 @@ def run(args, paths, ids):
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, subprocess.TimeoutExpired, EOFError, KeyboardInterrupt) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, subprocess.SubprocessError, EOFError, KeyboardInterrupt) as exc:
         print("未完成：", exc if isinstance(exc, ValueError) else type(exc).__name__,
               "\n如已登记部分自动化，请先核对回执；不要手动重复创建。", file=sys.stderr)
         sys.exit(1)

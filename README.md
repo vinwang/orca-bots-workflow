@@ -14,7 +14,7 @@ Orca Bots Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。
 不要启用自动化。完成后告诉我检查结果和备份位置。
 ```
 
-这是私有仓库，需要 GitHub 访问权限。如果 Codex 无法直接读取，可以用有权限的账号[下载 ZIP](https://github.com/vinwang/orca-bots-workflow/archive/refs/heads/main.zip)，解压后让 Codex 从本地文件夹安装。无需手动安装 Git、Homebrew 或 Xcode。
+也可[下载公开模板 ZIP](https://github.com/vinwang/orca-bots-workflow/archive/refs/heads/main.zip)，解压后让 Codex 从本地文件夹安装。无需手动安装 Git、Homebrew 或 Xcode。
 
 **首次安装可能需要你在 Orca 里确认两件事：**
 
@@ -40,6 +40,25 @@ Orca Bots Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。
 
 如果你只想了解原因，把第二行换成“只读调查，给出复现步骤和原因，不修改代码”。
 
+## 需求如何选择流程
+
+[开发总控](roles/control/SOUL.md#选择工程流程)根据目标选主流程。你不必背命令，也不必给简单改动套完整流程。下表中的方法由总控按需读取，不会额外启动八个 Bot。
+
+| 你说 | 总控重点核对 |
+| --- | --- |
+| “先帮我看原因，别改代码。” | [调查分析](roles/control/playbooks/investigation.md)：区分事实、推断和未验证部分。 |
+| “断线后保存不了，修好它。” | [故障修复](roles/control/playbooks/bugFix.md)：先分清没写入和写入后丢了回执。 |
+| “加一个导出入口。” | [功能开发](roles/control/playbooks/feature.md)：查已有能力，先打通可用的完整路径。 |
+| “合并重复代码，不改现有行为。” | [重构](roles/control/playbooks/refactoring.md)：核对旧数据、接口、错误和恢复行为。 |
+| “打开大项目太慢。” | [性能优化](roles/control/playbooks/performance.md)：对比真实等待时间，确认没有漏做工作。 |
+| “新版提示词真的更好吗？” | [AI 效果评估](roles/control/playbooks/aiEvaluation.md)：同输入对照，检查不该受影响的任务。 |
+| “对齐上游功能，保留本地定制。” | [上游移植](roles/control/playbooks/upstreamPort.md)：固定版本，按实际缺口移植。 |
+| “接着昨天没做完的工作。” | [会话接续](roles/control/playbooks/sessionRecovery.md)：先核最新决定、在途操作和余额，不从头重做。 |
+
+遇到跨模块设计、反复出错和独立验收时，分别参考[架构边界](roles/control/principles/architect.md)、[重复错误治理](roles/control/principles/correct.md)和[影响分析与反例](roles/control/principles/impact.md)。Skill 复盘和规则精简沿用[现有维护入口](roles/skill/OPERATIONS.md#线索与恢复)，先给证据再决定是否采纳。
+
+这些方法参考 Lauren Tan 的 [Pstack](https://github.com/cursor/plugins/tree/aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb/pstack)，按 Orca 的分工和权限重新编写。无需安装 Cursor 插件。不自动切换模型、创建 PR 或追加调用预算。
+
 ## 六个角色如何分工
 
 | 角色 | 什么时候参与 |
@@ -59,7 +78,7 @@ Orca Bots Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。
 
 | 自动化 | 触发条件 | 行为 |
 | --- | --- | --- |
-| 异常派工核对 | 每 15 分钟 | 本地脚本先检查派工和回执。没有需要核对的异常就跳过，不启动模型。 |
+| 异常派工核对 | 每 15 分钟 | 先做本地预检；启用后，派工失败或进行中事项空档满 15 分钟可能触发一次只读核对。没有新情况就跳过。核对不自动接管或重派。 |
 | Skill 线索整理 | 周一至周五 17:30 | 检查线索入口和关联来源。已确认无待办且输入未变化时跳过；每批最多推进一条新线索。 |
 | GitHub CI 诊断（可选） | 指定仓库发出检查失败事件 | 核对是否影响开放 PR 的当前提交，只把新故障通知总控，不自动重跑 CI 或向 GitHub 发评论。 |
 
@@ -88,8 +107,9 @@ Orca Bots Workflow 为 macOS 上的 Orca 提供一套多角色研发工作流。
 <summary>更新、备份与恢复</summary>
 
 - **更新**：让 Codex 获取新版本并先展示变更。确认没有进行中的写入，再暂停相关自动化。安装器会备份并按模板更新角色文件，保留本机总控已有的「授权记录」。自动化配置匹配时直接复用，遇到同名冲突会停止。
-- **备份**：安装和恢复前自动备份。也可双击 [backup.command](backup.command)，把本机受管的 15 个角色文件保存到 `~/.orca/backups/orcaBotsWorkflow/`。
-- **恢复**：暂停相关自动化和写入任务，双击 [restore.command](restore.command)，选择本机快照，核对预览后输入 `RESTORE`。恢复只处理角色文件，不重建 Bot、事项或自动化，也不改变自动化开关。授权记录不一致时会停止。
+- **比对**：在仓库根目录运行 `/bin/zsh -f run.zsh audit`，只读比较本机与当前检出的模板。只列出差异文件名，不读取远端，不比较本机绑定值、授权记录和自动化配置。不能用它代替安装预检。
+- **备份**：安装和恢复前自动备份。也可双击 [backup.command](backup.command)，把本机受管的角色文件、流程和原则保存到 `~/.orca/backups/orcaWorkflow/`。旧版 15 文件快照可恢复原有文件，未管理的新流程文件会保留。
+- **恢复**：暂停相关自动化和写入任务，用**新版** [restore.command](restore.command) 打开新旧快照，核对预览后输入 `RESTORE`。旧安装器不认识含流程文件的新快照。恢复只处理角色文件，不重建 Bot、事项或自动化，也不改变自动化开关。授权记录不一致时会停止。
 
 </details>
 
